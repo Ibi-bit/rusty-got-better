@@ -54,5 +54,5 @@ half-done.
 ## Never
 
 - Run `cargo update`, delete `rust/vendor/`, or bump librespot without reading the `[patch.crates-io]`
-  notes in `rust/Cargo.toml` and testing playback. Five vendored crates carry upstream fixes.
+  notes in `rust/Cargo.toml` and testing playback. Vendored crates carry upstream fixes.
 - Add a Gradle task that invokes Cargo. CI has no Rust toolchain and must not gain one.
