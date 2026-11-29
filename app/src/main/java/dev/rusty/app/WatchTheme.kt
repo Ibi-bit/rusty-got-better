@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import coil.load
 import com.google.android.material.slider.Slider
+import dev.rusty.app.milkdrop.MilkDropView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,11 +45,15 @@ import java.util.TimeZone
  * transport, because this receiver is not the device holding the playback — except when local
  * playback is what the card is showing, where the native transport is the correct target.
  */
-class WatchTheme : ScreensaverTheme {
+class WatchTheme(
+    /** WATCH_MILKDROP: projectM in place of the track's Spotify Canvas loop. */
+    private val milkDropBackground: Boolean = false,
+) : ScreensaverTheme {
     private lateinit var root: View
     private lateinit var art: ImageView
     private lateinit var artCardImage: ImageView
-    private lateinit var canvasPlayer: CanvasPlayerView
+    private var canvasPlayer: CanvasPlayerView? = null
+    private var milkDropView: MilkDropView? = null
     private lateinit var scrim: ClockScrimView
     private lateinit var header: View
     private lateinit var headerClock: TextView
@@ -127,9 +132,21 @@ class WatchTheme : ScreensaverTheme {
 
         art = root.findViewById(R.id.ssWatchArt)
         artCardImage = root.findViewById(R.id.ssWatchArtCardImage)
-        canvasPlayer = root.findViewById(R.id.ssWatchCanvas)
-        canvasPlayer.setFill(true)
-        canvasLayer = CanvasLayer(canvasPlayer)
+        if (milkDropBackground) {
+            // Swap the Canvas placeholder for the visualizer at the same z-position, so the
+            // layout's constraints (full-bleed, under the scrim and card) apply unchanged.
+            val placeholder = root.findViewById<View>(R.id.ssWatchCanvas)
+            val parent = placeholder.parent as ViewGroup
+            val index = parent.indexOfChild(placeholder)
+            val params = placeholder.layoutParams
+            parent.removeView(placeholder)
+            milkDropView = MilkDropView(context).also { parent.addView(it, index, params) }
+        } else {
+            val player = root.findViewById<CanvasPlayerView>(R.id.ssWatchCanvas)
+            player.setFill(true)
+            canvasPlayer = player
+            canvasLayer = CanvasLayer(player)
+        }
         scrim = root.findViewById(R.id.ssWatchScrim)
         header = root.findViewById(R.id.ssWatchHeader)
         headerClock = root.findViewById(R.id.ssWatchHeaderClock)
@@ -229,6 +246,7 @@ class WatchTheme : ScreensaverTheme {
 
     override fun onShown() {
         applyScrim()
+        milkDropView?.onResume()
         startPolling()
         startLyricTick()
     }
@@ -259,7 +277,7 @@ class WatchTheme : ScreensaverTheme {
         lyricTickJob?.cancel()
         lyricTickJob = null
         canvasLayer?.reset()
-        canvasPlayer.release()
+        canvasPlayer?.release()
         canvasKey = null
     }
 
@@ -369,7 +387,7 @@ class WatchTheme : ScreensaverTheme {
         val track = local ?: remoteTrack
         shownTrack = track
         localPlaying = local != null
-        syncCanvas(track)
+        if (!milkDropBackground) syncCanvas(track)
 
         if (track == null) {
             showEmpty(state)

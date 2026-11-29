@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import dev.rusty.app.milkdrop.MilkDropAudioTap
 
 /**
  * The Spotify PCM output: one `AudioTrack` fed by the Rust core over JNI (rust/src/audio_sink.rs).
@@ -123,6 +124,7 @@ class PcmOutput {
         if (n > 0) {
             framesWritten += n / CHANNELS
             tail.push(samples, n)
+            MilkDropAudioTap.feed(samples, n)
             if (playRequested && !playing) startTrack()
         }
         return n
@@ -139,6 +141,7 @@ class PcmOutput {
                 if (n > 0) {
                     framesWritten += n / CHANNELS
                     tail.push(replay, n)
+                    MilkDropAudioTap.feed(replay, n)
                 }
             }
         }
