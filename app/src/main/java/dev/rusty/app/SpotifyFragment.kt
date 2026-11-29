@@ -585,6 +585,11 @@ class SpotifyFragment : Fragment(), InsetAware, KeyEventTarget, ScreensaverExitT
             button.isEnabled = live
             button.alpha = alpha
         }
+        // Lyrics needs a track as well as a live control route: a phone can connect before
+        // anything is loaded, and openLyrics() can only ignore a press with no track id.
+        val lyricsLive = live && !state.trackId.isNullOrBlank()
+        lyricsButton.isEnabled = lyricsLive
+        lyricsButton.alpha = if (lyricsLive) 1f else 0.35f
     }
 
     /**
@@ -769,12 +774,13 @@ class SpotifyFragment : Fragment(), InsetAware, KeyEventTarget, ScreensaverExitT
         heldWords = null
     }
 
-    /** Tints the accent-driven chrome: progress fill, play button, eyebrow. */
+    /** Tints the accent-driven chrome: progress fill, play button, eyebrow, the Lyrics action. */
     private fun applyAccent(color: Int) {
         AccentHolder.accent = color
         progressBar.fillColor = color
         playPauseButton.backgroundTintList = ColorStateList.valueOf(color)
         eyebrowText.setTextColor(color)
+        lyricsButton.setTextColor(color)
     }
 
     private fun schedulePlaybackClockTick(state: ReceiverDashboardState) {

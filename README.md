@@ -128,8 +128,11 @@ https://github.com/user-attachments/assets/973e78b3-98b2-4a9f-96a5-fc913f78ac96
 **When nothing is playing**
 
 - **Screensaver** — after an idle timeout, a clean **Clock** face, a burn-in-safe **OLED** face,
-  the track's **Canvas**, a **Watch Spotify** face that follows your account on other devices, or
-  your own photos. It wakes gently back to now-playing.
+  the track's **Canvas**, a **Watch** face that follows your account on other devices, or your own
+  photos. The Watch face can also run **MilkDrop**: a live [projectM](https://projectm.dev)
+  visualizer behind the clock, driven by the music and fed from the `.milk` presets and texture
+  packs in `/sdcard/MilkDropApp` (granted through the storage-permission prompt). It wakes gently
+  back to now-playing.
 - **Immich Slideshow** — point Rusty at a self-hosted [Immich](https://immich.app) server and the
   idle screen becomes a photo frame: the whole library or just the albums, people and tags you
   pick, with slow Ken Burns motion, a blurred fill and an optional clock. The key it needs is
@@ -179,9 +182,9 @@ https://github.com/user-attachments/assets/973e78b3-98b2-4a9f-96a5-fc913f78ac96
    (Or enable "Install unknown apps" and open the APK directly on the device.)
 4. Launch the app — it begins advertising as a Connect target right away.
 
-> The published APK is **debug-signed** (built with `assembleDebug`). It installs and runs fine for
-> sideloading; if you later switch to a release-signed build, uninstall first to avoid a signature
-> conflict on upgrade.
+> The published APK is **release-signed** (built with `assembleRelease`), so later releases install
+> straight over it. If you are coming from a **debug-signed** build (v2.0.0 or earlier), uninstall
+> once first — Android rejects an in-place update across different signing keys.
 
 ## Remote control is open by default — read this first
 

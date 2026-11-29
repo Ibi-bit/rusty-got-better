@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import coil.load
 import com.google.android.material.slider.Slider
+import dev.rusty.app.milkdrop.MilkDropView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,11 +45,15 @@ import java.util.TimeZone
  * transport, because this receiver is not the device holding the playback — except when local
  * playback is what the card is showing, where the native transport is the correct target.
  */
-class WatchTheme : ScreensaverTheme {
+class WatchTheme(
+    /** WATCH_MILKDROP: projectM in place of the track's Spotify Canvas loop. */
+    private val milkDropBackground: Boolean = false,
+) : ScreensaverTheme {
     private lateinit var root: View
     private lateinit var art: ImageView
     private lateinit var artCardImage: ImageView
-    private lateinit var canvasPlayer: CanvasPlayerView
+    private var canvasPlayer: CanvasPlayerView? = null
+    private var milkDropView: MilkDropView? = null
     private lateinit var scrim: ClockScrimView
     private lateinit var header: View
     private lateinit var headerClock: TextView
@@ -58,13 +63,10 @@ class WatchTheme : ScreensaverTheme {
     private lateinit var emptyDate: TextView
     private lateinit var emptyStatus: TextView
     private lateinit var trackView: View
-    private lateinit var eyebrow: TextView
     private lateinit var title: TextView
     private lateinit var artist: TextView
-    private lateinit var album: TextView
+    private lateinit var lyricLine: TextView
     private lateinit var progress: ProgressBar
-    private lateinit var elapsed: TextView
-    private lateinit var duration: TextView
     private lateinit var chrome: View
     private lateinit var card: View
     private lateinit var detail: View
@@ -91,6 +93,9 @@ class WatchTheme : ScreensaverTheme {
     private var pollJob: Job? = null
     private var remote: WatchNowPlaying? = null
     private var remoteStatus = RemoteStatus.WAITING
+
+    /** When the last `/me/player` request went out, so remounts can reuse the budget. */
+    private var lastFetchMs = 0L
     private var loadedArtUrl: String? = null
     private var appliedScrimPercent = -1
     private var lastState: ReceiverDashboardState? = null
@@ -110,11 +115,15 @@ class WatchTheme : ScreensaverTheme {
     private var detailArtUrl: String? = null
     private var transportJob: Job? = null
     private var lyricsJob: Job? = null
+    private var lyricTickJob: Job? = null
     private var lyricsTrackId: String? = null
     private var lyricsResult: LyricsResult? = null
     private var lyricViews: List<TextView> = emptyList()
     private var lyricStarts: List<Long> = emptyList()
     private var lyricActive = -1
+
+    /** Last synced line painted on the card; "\u0000" forces the next update through. */
+    private var cardLyric = "\u0000"
 
     override fun createView(context: Context, parent: ViewGroup, host: ScreensaverHost): View {
         root = LayoutInflater.from(context).inflate(R.layout.screensaver_watch, parent, false)
@@ -123,9 +132,21 @@ class WatchTheme : ScreensaverTheme {
 
         art = root.findViewById(R.id.ssWatchArt)
         artCardImage = root.findViewById(R.id.ssWatchArtCardImage)
-        canvasPlayer = root.findViewById(R.id.ssWatchCanvas)
-        canvasPlayer.setFill(true)
-        canvasLayer = CanvasLayer(canvasPlayer)
+        if (milkDropBackground) {
+            // Swap the Canvas placeholder for the visualizer at the same z-position, so the
+            // layout's constraints (full-bleed, under the scrim and card) apply unchanged.
+            val placeholder = root.findViewById<View>(R.id.ssWatchCanvas)
+            val parent = placeholder.parent as ViewGroup
+            val index = parent.indexOfChild(placeholder)
+            val params = placeholder.layoutParams
+            parent.removeView(placeholder)
+            milkDropView = MilkDropView(context).also { parent.addView(it, index, params) }
+        } else {
+            val player = root.findViewById<CanvasPlayerView>(R.id.ssWatchCanvas)
+            player.setFill(true)
+            canvasPlayer = player
+            canvasLayer = CanvasLayer(player)
+        }
         scrim = root.findViewById(R.id.ssWatchScrim)
         header = root.findViewById(R.id.ssWatchHeader)
         headerClock = root.findViewById(R.id.ssWatchHeaderClock)
@@ -135,13 +156,10 @@ class WatchTheme : ScreensaverTheme {
         emptyDate = root.findViewById(R.id.ssWatchDate)
         emptyStatus = root.findViewById(R.id.ssWatchEmptyStatus)
         trackView = root.findViewById(R.id.ssWatchTrack)
-        eyebrow = root.findViewById(R.id.ssWatchEyebrow)
         title = root.findViewById(R.id.ssWatchTitle)
         artist = root.findViewById(R.id.ssWatchArtist)
-        album = root.findViewById(R.id.ssWatchAlbum)
+        lyricLine = root.findViewById(R.id.ssWatchLyric)
         progress = root.findViewById(R.id.ssWatchProgress)
-        elapsed = root.findViewById(R.id.ssWatchElapsed)
-        duration = root.findViewById(R.id.ssWatchDuration)
         chrome = root.findViewById(R.id.ssChrome)
         card = root.findViewById(R.id.ssWatchTrack)
         detail = root.findViewById(R.id.ssWatchDetail)
@@ -165,6 +183,9 @@ class WatchTheme : ScreensaverTheme {
         card.setOnClickListener { openDetail() }
         // Tapping the sheet's own background (anywhere but a control) closes it again.
         detail.setOnClickListener { closeDetail() }
+        // The cover opens the lyrics, as it does on the dashboard: the sheet's Lyrics button is
+        // touch-only by nature (ownsRemote spends every D-pad key on transport).
+        root.findViewById<View>(R.id.ssDetailArtCard).setOnClickListener { openLyrics() }
         detailSeek.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {
                 seeking = true
@@ -225,7 +246,9 @@ class WatchTheme : ScreensaverTheme {
 
     override fun onShown() {
         applyScrim()
+        milkDropView?.onResume()
         startPolling()
+        startLyricTick()
     }
 
     // Stop resolving during the exit crossfade; onHidden tears the theme down.
@@ -238,6 +261,8 @@ class WatchTheme : ScreensaverTheme {
         transportJob = null
         lyricsJob?.cancel()
         lyricsJob = null
+        lyricTickJob?.cancel()
+        lyricTickJob = null
     }
 
     override fun onHidden() {
@@ -249,8 +274,10 @@ class WatchTheme : ScreensaverTheme {
         transportJob = null
         lyricsJob?.cancel()
         lyricsJob = null
+        lyricTickJob?.cancel()
+        lyricTickJob = null
         canvasLayer?.reset()
-        canvasPlayer.release()
+        canvasPlayer?.release()
         canvasKey = null
     }
 
@@ -258,12 +285,20 @@ class WatchTheme : ScreensaverTheme {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             var forceRefresh = false
+            var rateLimitWaits = 0
             while (isActive) {
                 // Local playback wins over the API (see class doc), so polling while the receiver
                 // is casting only burns the endpoint's small rate-limit budget for a snapshot the
                 // card never shows.
                 if (lastState?.visualState() == VisualState.ACTIVE) {
                     delay(POLL_INTERVAL_MS)
+                    continue
+                }
+                // Reopening the saver is not a reason to spend another request: /me/player's budget
+                // is shared by every install of this client id, and bursts are what trip it.
+                val sinceFetch = System.currentTimeMillis() - lastFetchMs
+                if (lastFetchMs > 0L && sinceFetch < POLL_INTERVAL_MS) {
+                    delay(POLL_INTERVAL_MS - sinceFetch)
                     continue
                 }
                 val token = tokenProvider.token(forceRefresh)
@@ -276,6 +311,7 @@ class WatchTheme : ScreensaverTheme {
                     forceRefresh = false
                     continue
                 }
+                lastFetchMs = System.currentTimeMillis()
                 var backoffMs = POLL_INTERVAL_MS
                 when (val result = withContext(Dispatchers.IO) {
                     SpotifyWatchRepository.fetch(token)
@@ -283,25 +319,30 @@ class WatchTheme : ScreensaverTheme {
                     is WatchResult.Playing -> {
                         remote = result.track
                         remoteStatus = RemoteStatus.PLAYING
+                        rateLimitWaits = 0
                         forceRefresh = false
                     }
                     WatchResult.Nothing -> {
                         remote = null
                         remoteStatus = RemoteStatus.NOTHING
+                        rateLimitWaits = 0
                         forceRefresh = false
                     }
                     WatchResult.Unauthorized -> {
                         // The cached token was rejected. Force one rotation and retry immediately
                         // rather than showing a false "nothing playing" for a full poll interval.
                         forceRefresh = true
+                        lastFetchMs = 0L
                         delay(500)
                         continue
                     }
                     is WatchResult.RateLimited -> {
-                        // Keep the last snapshot (its progress keeps advancing locally) and wait
-                        // out the server's Retry-After rather than tripping the limit again.
-                        backoffMs = result.retryAfterMs?.coerceAtLeast(MIN_RATE_LIMIT_WAIT_MS)
-                            ?: RATE_LIMIT_RETRY_MS
+                        // Keep the last snapshot (its progress keeps advancing locally) and back
+                        // off past the server's Retry-After. A second 429 in a row means the
+                        // window is still shut, so double the wait instead of re-tripping it.
+                        rateLimitWaits++
+                        backoffMs = rateLimitBackoff(result.retryAfterMs, rateLimitWaits)
+                        if (remote == null) remoteStatus = RemoteStatus.LIMITED
                         forceRefresh = false
                     }
                     WatchResult.Error -> {
@@ -346,7 +387,7 @@ class WatchTheme : ScreensaverTheme {
         val track = local ?: remoteTrack
         shownTrack = track
         localPlaying = local != null
-        syncCanvas(track)
+        if (!milkDropBackground) syncCanvas(track)
 
         if (track == null) {
             showEmpty(state)
@@ -354,16 +395,12 @@ class WatchTheme : ScreensaverTheme {
         }
 
         empty.visibility = View.GONE
-        header.visibility = View.VISIBLE
-        trackView.visibility = View.VISIBLE
-
-        eyebrow.text = whereText(state, local != null, track).uppercase(locale)
+        // The detail sheet is a translucent overlay: keep the face's own clock and chip out of it.
+        header.visibility = if (detailOpen) View.GONE else View.VISIBLE
+        trackView.visibility = if (detailOpen) View.GONE else View.VISIBLE
 
         title.text = track.title
         artist.text = track.artist
-        val albumName = track.album?.takeIf { it.isNotBlank() }
-        album.text = albumName.orEmpty()
-        album.visibility = if (albumName == null) View.GONE else View.VISIBLE
 
         val total = track.durationMs
         val played = track.elapsedAt(now)
@@ -372,13 +409,13 @@ class WatchTheme : ScreensaverTheme {
         } else {
             0
         }
-        elapsed.text = ReceiverDashboardState.formatDuration(played)
-        duration.text = ReceiverDashboardState.formatDuration(total)
         loadArt(track.artUrl)
+        ensureLyrics(track)
+        updateCardLyric(played)
         renderDetail(state, track, now)
     }
 
-    /** The "PLAYING ON …" eyebrow, shared by the card and the detail view. */
+    /** The "PLAYING ON …" eyebrow for the detail view. */
     private fun whereText(
         state: ReceiverDashboardState,
         isLocal: Boolean,
@@ -402,9 +439,11 @@ class WatchTheme : ScreensaverTheme {
         empty.visibility = View.VISIBLE
         header.visibility = View.GONE
         trackView.visibility = View.GONE
+        clearCardLyric()
         emptyStatus.text = when (remoteStatus) {
             RemoteStatus.NOTHING -> "Nothing playing on Spotify"
             RemoteStatus.ERROR -> "Spotify is unreachable"
+            RemoteStatus.LIMITED -> "Spotify is busy — retrying"
             RemoteStatus.WAITING -> if (state.visualState() == VisualState.ACTIVE) {
                 state.idleStatus().first
             } else {
@@ -518,6 +557,8 @@ class WatchTheme : ScreensaverTheme {
         val state = lastState ?: return
         detailOpen = true
         detail.visibility = View.VISIBLE
+        header.visibility = View.GONE
+        trackView.visibility = View.GONE
         applyChromeVisibility()
         detailStatus.text = ""
         renderDetail(state, track, System.currentTimeMillis())
@@ -528,6 +569,10 @@ class WatchTheme : ScreensaverTheme {
         closeLyrics()
         detailOpen = false
         detail.visibility = View.GONE
+        if (shownTrack != null) {
+            header.visibility = View.VISIBLE
+            trackView.visibility = View.VISIBLE
+        }
         applyChromeVisibility()
     }
 
@@ -552,6 +597,9 @@ class WatchTheme : ScreensaverTheme {
     override fun ownsRemote(): Boolean = detailOpen
 
     override fun onNavKey(keyCode: Int) {
+        // The lyrics sheet covers the whole view: a remote press there must not change the track
+        // behind it, or the lines on screen stop being the song the user is reading.
+        if (lyricsOpen) return
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> skip(previous = true)
             KeyEvent.KEYCODE_DPAD_RIGHT -> skip(previous = false)
@@ -666,6 +714,56 @@ class WatchTheme : ScreensaverTheme {
 
     // ---- Lyrics -------------------------------------------------------------
 
+    /**
+     * The card and the detail sheet show the same track's lyrics, so one fetch feeds both: the card
+     * paints the current line, the sheet paints every line. Fetched on the track change rather than
+     * on the sheet opening, because the card line has to be ready before anyone taps.
+     */
+    private fun ensureLyrics(track: WatchNowPlaying) {
+        val trackId = track.trackId ?: return
+        if (trackId != lyricsTrackId) fetchLyrics(trackId)
+    }
+
+    /** Recomputes the card's single line; a no-op for unsynced, absent or stale lyrics. */
+    private fun updateCardLyric(playedMs: Long) {
+        val result = lyricsResult
+        val line = if (result?.kind == LyricsKind.SYNCED && lyricsTrackId == shownTrack?.trackId) {
+            val index = LyricSync.activeIndex(lyricStarts, playedMs)
+            result.lines.getOrNull(index)?.words?.trim()?.ifBlank { "♪" }
+        } else {
+            null
+        }
+        val text = line ?: ""
+        if (text == cardLyric) return
+        cardLyric = text
+        lyricLine.text = text
+    }
+
+    private fun clearCardLyric() {
+        cardLyric = "\u0000"
+        lyricLine.text = ""
+    }
+
+    /**
+     * Lyric lines change on the second, not on the poll: the sheet used to repaint on the
+     * screensaver's 1 Hz bind, which left the highlight up to a second behind the audio. This ticks
+     * at the same 200 ms the standalone lyrics screen uses.
+     */
+    private fun startLyricTick() {
+        if (lyricTickJob?.isActive == true) return
+        lyricTickJob = scope.launch {
+            while (isActive) {
+                val track = shownTrack
+                if (track != null) {
+                    val played = track.elapsedAt(System.currentTimeMillis())
+                    updateCardLyric(played)
+                    if (lyricsOpen) updateLyricsHighlight(played)
+                }
+                delay(LYRIC_TICK_MS)
+            }
+        }
+    }
+
     private fun toggleLyrics() {
         if (lyricsOpen) closeLyrics() else openLyrics()
     }
@@ -679,8 +777,15 @@ class WatchTheme : ScreensaverTheme {
             showLyricsMessage("No lyrics for this track")
             return
         }
-        if (trackId == lyricsTrackId && lyricsResult != null) {
+        val result = lyricsResult
+        if (trackId == lyricsTrackId && result != null) {
+            // The card already fetched this track: paint the sheet from the same result.
+            if (lyricViews.isEmpty()) buildLyrics(result)
             updateLyricsHighlight(track.elapsedAt(System.currentTimeMillis()))
+            return
+        }
+        if (trackId == lyricsTrackId && lyricsJob?.isActive == true) {
+            showLyricsMessage("Loading lyrics…")
             return
         }
         fetchLyrics(trackId)
@@ -710,16 +815,21 @@ class WatchTheme : ScreensaverTheme {
         lyricViews = emptyList()
         lyricStarts = emptyList()
         lyricActive = -1
-        showLyricsMessage("Loading lyrics…")
+        clearCardLyric()
+        if (lyricsOpen) showLyricsMessage("Loading lyrics…")
         lyricsJob = scope.launch {
             val token = tokenProvider.token(false)
             if (token == null) {
-                showLyricsMessage("Link Spotify to see lyrics")
+                if (lyricsOpen) showLyricsMessage("Link Spotify to see lyrics")
                 return@launch
             }
-            var result = withContext(Dispatchers.IO) { LyricsRepository.fetch(trackId, token) }
-            // Spotify's own lyrics endpoint only accepts a native-session token, so a remote track
-            // (the normal case for this face) falls back to LRCLIB's public database.
+            // color-lyrics only accepts a native-session token, so a remote track (the normal case
+            // for this face) goes straight to LRCLIB instead of spending a guaranteed 403 first.
+            var result = if (localPlaying) {
+                withContext(Dispatchers.IO) { LyricsRepository.fetch(trackId, token) }
+            } else {
+                LyricsResult(LyricsKind.NONE)
+            }
             if (result.kind == LyricsKind.NONE || result.kind == LyricsKind.ERROR) {
                 val info = shownTrack
                 if (info != null) {
@@ -728,13 +838,18 @@ class WatchTheme : ScreensaverTheme {
                     }
                 }
             }
-            if (trackId != lyricsTrackId || !lyricsOpen) return@launch
+            if (trackId != lyricsTrackId) return@launch
             lyricsResult = result
-            when (result.kind) {
-                LyricsKind.SYNCED, LyricsKind.UNSYNCED -> buildLyrics(result)
-                LyricsKind.NONE -> showLyricsMessage("No lyrics for this track")
-                LyricsKind.ERROR -> showLyricsMessage("Couldn't load lyrics")
+            // The card reads the starts even when the sheet is closed; buildLyrics is only for it.
+            lyricStarts = result.lines.map { it.startMs }
+            if (lyricsOpen) {
+                when (result.kind) {
+                    LyricsKind.SYNCED, LyricsKind.UNSYNCED -> buildLyrics(result)
+                    LyricsKind.NONE -> showLyricsMessage("No lyrics for this track")
+                    LyricsKind.ERROR -> showLyricsMessage("Couldn't load lyrics")
+                }
             }
+            updateCardLyric(shownTrack?.elapsedAt(System.currentTimeMillis()) ?: 0L)
         }
     }
 
@@ -838,12 +953,25 @@ class WatchTheme : ScreensaverTheme {
 
     override fun refreshLauncher() = launcher.refresh()
 
-    private enum class RemoteStatus { WAITING, PLAYING, NOTHING, ERROR }
+    private enum class RemoteStatus { WAITING, PLAYING, NOTHING, ERROR, LIMITED }
 
-    private companion object {
+    internal companion object {
+        /**
+         * Wait before retrying /me/player after [waits] consecutive 429s: our own doubling floor,
+         * capped, but never sooner than the server's Retry-After.
+         */
+        fun rateLimitBackoff(retryAfterMs: Long?, waits: Int): Long {
+            val floor = (MIN_RATE_LIMIT_WAIT_MS shl (waits - 1).coerceIn(0, 5))
+                .coerceAtMost(MAX_RATE_LIMIT_WAIT_MS)
+            return maxOf(retryAfterMs ?: RATE_LIMIT_RETRY_MS, floor)
+        }
+
         const val PREFS_NAME = "spotify_receiver_prefs"
-        const val POLL_INTERVAL_MS = 10_000L
+        const val POLL_INTERVAL_MS = 30_000L
         const val NO_TOKEN_RETRY_MS = 20_000L
+
+        /** Same cadence as the standalone lyrics screen, so a line lands when it is sung. */
+        const val LYRIC_TICK_MS = 200L
 
         /** Backoff when Spotify answers 429 without a usable `Retry-After`. */
         const val RATE_LIMIT_RETRY_MS = 30_000L
@@ -851,10 +979,13 @@ class WatchTheme : ScreensaverTheme {
         /** Never retry a 429 sooner than this, even if the header says `0`. */
         const val MIN_RATE_LIMIT_WAIT_MS = 10_000L
 
+        /** Cap for the doubling wait while the rate-limit window stays shut. */
+        const val MAX_RATE_LIMIT_WAIT_MS = 5 * 60 * 1_000L
+
         /** A stale snapshot is better than a blank card for a few minutes, but not forever. */
         const val STALE_AFTER_MS = 15 * 60 * 1_000L
 
         /** Even if the clock scrim is dialled down, the artwork needs some separation from type. */
-        const val WATCH_MIN_SCRIM_PERCENT = 55
+        const val WATCH_MIN_SCRIM_PERCENT = 40
     }
 }

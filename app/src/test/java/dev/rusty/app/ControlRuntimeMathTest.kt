@@ -1,6 +1,7 @@
 package dev.rusty.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -78,22 +79,64 @@ class ControlRuntimeMathTest {
         assertEquals(0, ControlVolumeMath.step(percent = 50, max = 0))
     }
 
+    @Test
+    fun `a non-zero request is never mute — only 0 percent is step 0`() {
+        assertEquals(0, ControlVolumeMath.step(percent = 0, max = 15))
+        assertEquals(1, ControlVolumeMath.step(percent = 1, max = 15))
+        assertEquals(1, ControlVolumeMath.step(percent = 6, max = 15))
+        assertEquals(15, ControlVolumeMath.step(percent = 100, max = 15))
+    }
+
+    @Test
+    fun `no non-zero percent lands on step 0 on a 15-step stream`() {
+        for (percent in 1..100) {
+            assertTrue(
+                "percent $percent mapped to 0",
+                ControlVolumeMath.step(percent = percent, max = 15) >= 1,
+            )
+        }
+    }
+
     // -- ControlHosts.localHosts ---------------------------------------------------------
 
     @Test
     fun `loopback is always allowed, even with no interfaces at all`() {
-        assertEquals(setOf("localhost", "127.0.0.1"), ControlHosts.localHosts(emptyList()))
+        assertEquals(setOf("localhost", "127.0.0.1", "::1"), ControlHosts.localHosts(emptyList()))
     }
 
     @Test
     fun `an IPv6 zone suffix is stripped — a Host header never carries one`() {
         val hosts = ControlHosts.localHosts(listOf("fe80::1%wlan0"))
-        assertEquals(setOf("localhost", "127.0.0.1", "fe80::1"), hosts)
+        assertEquals(setOf("localhost", "127.0.0.1", "::1", "fe80::1"), hosts)
     }
 
     @Test
     fun `duplicate and blank addresses collapse`() {
         val hosts = ControlHosts.localHosts(listOf("192.168.1.9", "192.168.1.9", "  ", "192.168.1.9%eth0"))
-        assertEquals(setOf("localhost", "127.0.0.1", "192.168.1.9"), hosts)
+        assertEquals(setOf("localhost", "127.0.0.1", "::1", "192.168.1.9"), hosts)
+    }
+
+    // -- ControlHosts.hostHeaderName -----------------------------------------------------
+
+    @Test
+    fun `a bracketed IPv6 Host header yields its address, port discarded`() {
+        assertEquals("fe80::1", ControlHosts.hostHeaderName("[fe80::1]:8765"))
+        assertEquals("::1", ControlHosts.hostHeaderName("[::1]"))
+    }
+
+    @Test
+    fun `an IPv4 Host header yields the address before the port`() {
+        assertEquals("192.168.7.116", ControlHosts.hostHeaderName("192.168.7.116:8765"))
+        assertEquals("localhost", ControlHosts.hostHeaderName(" LOCALHOST:8765 "))
+    }
+
+    @Test
+    fun `malformed Host headers are rejected`() {
+        assertEquals(null, ControlHosts.hostHeaderName("[fe80::1"))
+        assertEquals(null, ControlHosts.hostHeaderName("[]"))
+        assertEquals(null, ControlHosts.hostHeaderName(":8765"))
+        assertEquals(null, ControlHosts.hostHeaderName("   "))
+        // Unbracketed IPv6 is not a valid Host header (RFC 3986 requires brackets).
+        assertEquals(null, ControlHosts.hostHeaderName("fe80::1"))
     }
 }
