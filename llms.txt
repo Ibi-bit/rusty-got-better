@@ -1,0 +1,22 @@
+# Rusty Got Better
+
+> Android appliance that turns a spare screen into a Spotify Connect receiver, with screensaver,
+> Home Assistant kiosk, DLNA renderer, IP-camera wall, and an optional remote-control HTTP API.
+> Kotlin UI + Rust native core (librespot).
+
+Agent entry point: [AGENTS.md](AGENTS.md) — build/test commands, layout, invariants, traps.
+
+## Docs
+
+- [docs/agents/architecture.md](docs/agents/architecture.md) — runtime map, services, state, JNI
+- [docs/agents/build-and-test.md](docs/agents/build-and-test.md) — Gradle, tests, wireless ADB install
+- [docs/agents/recipes.md](docs/agents/recipes.md) — adding a screen, setting, endpoint, hook
+- [docs/agents/releasing.md](docs/agents/releasing.md) — versioning, changelog, signed releases
+- [docs/how-it-works.md](docs/how-it-works.md) — human-facing architecture overview
+- [docs/build.md](docs/build.md) — build and native-core rebuild
+
+## Skills
+
+- [`.opencode/skills/verify-change/SKILL.md`](.opencode/skills/verify-change/SKILL.md)
+- [`.opencode/skills/native-core/SKILL.md`](.opencode/skills/native-core/SKILL.md)
+- [`.opencode/skills/release/SKILL.md`](.opencode/skills/release/SKILL.md)
